@@ -1,0 +1,142 @@
+from fastapi import Depends, HTTPException, status, BackgroundTasks
+from sqlalchemy.orm import Session
+from typing import Annotated
+from pwdlib import PasswordHash
+import jwt
+from datetime import datetime, timedelta
+from fastapi.security import OAuth2PasswordBearer
+from app.core.config import Settings
+from app.core.database import SessionLocal
+from .model import User
+import smtplib
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+import secrets
+
+password_hash = PasswordHash.recommended()
+setting = Settings()
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
+
+base_url = "http://127.0.0.1:8000/docs"
+endpoint_anchor = "#/auth/reset_password_auth_reset_password_post"
+
+def hash_password(password: str) -> str:
+    return password_hash.hash(password)
+
+def verify_password(password, hashed_password) -> bool:
+    return password_hash.verify(password, hashed_password)
+
+def generate_4_digit_code() -> str:
+    return f"{secrets.randbelow(10000):04d}"
+
+def send_otp_email(email: str, code: str):
+    msg = MIMEMultipart()
+    msg['From'] = setting.MAIL_USERNAME
+    msg['To'] = email
+    msg['Subject'] = "Verify Your Account - NexaMarket"
+    
+    html_content = f"""
+    <html>
+        <body>
+            <h2>Welcome to NexaMarket!</h2>
+            <p>Thank you for registering. Please use the following 4-digit code to verify your account:</p>
+            <h1 style="font-size: 32px; letter-spacing: 5px; color: #4CAF50;">{code}</h1>
+            <p>This code will expire in 5 minutes.</p>
+        </body>
+    </html>
+    """
+    msg.attach(MIMEText(html_content, 'html'))
+    
+    try:
+        with smtplib.SMTP("smtp.gmail.com", 587) as server:
+            server.starttls()
+            server.login(setting.MAIL_USERNAME, setting.MAIL_PASSWORD)
+            server.send_message(msg)
+    except Exception as e:
+        print(f"OTP Email Send Error: {e}")
+
+def create_access_token(data: dict, expires_delta: timedelta | None = None) -> str:
+    """Generates a signed JWT access token with an expiration time."""
+    to_encode = data.copy()
+    if expires_delta:
+        expire = datetime.now() + expires_delta
+    else:
+        expire = datetime.now() + timedelta(minutes=30)
+    
+    to_encode.update({"exp": expire})
+    encoded_jwt = jwt.encode(to_encode, setting.SECRET_KEY, algorithm=setting.ALGORITHM)
+    return encoded_jwt
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+async def get_current_user(token: Annotated[str, Depends(oauth2_scheme)], db: Session = Depends(get_db)):
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        # Decode the JWT token
+        payload = jwt.decode(token, setting.SECRET_KEY, algorithms=[setting.ALGORITHM])
+        email: str = payload.get("sub")
+        if email is None:
+            raise credentials_exception
+    except jwt.PyJWTError:
+        raise credentials_exception
+        
+    # Fetch user from the database
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Error finding user. Pls try again"
+        )
+    
+    return user
+
+
+def create_reset_token(email: str) -> str:
+    expire = datetime.now() + timedelta(minutes=15)
+    to_encode = {"sub": email, "exp": expire}
+    return jwt.encode(to_encode, setting.SECRET_KEY, algorithm=setting.ALGORITHM)
+
+# 💡 This helper handles the synchronous blocking SMTP connection
+def _execute_smtp_send(email: str, html_content: str):
+    msg = MIMEMultipart()
+    msg['From'] = setting.MAIL_USERNAME
+    msg['To'] = email
+    msg['Subject'] = "NexaMarket Password Reset Request"
+    
+    msg.attach(MIMEText(html_content, 'html'))
+    
+    try:
+        # Connect to Gmail's SMTP server
+        with smtplib.SMTP("smtp.gmail.com", 587) as server:
+            server.starttls()  # Upgrade connection to secure TLS
+            server.login(setting.MAIL_USERNAME, setting.MAIL_PASSWORD)
+            server.send_message(msg)
+    except Exception as e:
+        # Log the error safely so it doesn't crash your main app execution
+        print(f"SMTP Email Send Error: {e}")
+
+# 💡 Your endpoint keeps calling this exact function signature
+def send_reset_email(email: str, token: str, background_tasks: BackgroundTasks):
+    reset_link = f"{base_url}?token={token}{endpoint_anchor}"
+    
+    html_content = f"""
+    <html>
+        <body>
+            <p>You requested a password reset. Click the link below to set a new password:</p>
+            <p><a href="{reset_link}">{reset_link}</a></p>
+            <p>This link expires in 15 minutes.</p>
+        </body>
+    </html>
+    """
+    
+    # We pass our synchronous helper to background_tasks
+    background_tasks.add_task(_execute_smtp_send, email, html_content)
