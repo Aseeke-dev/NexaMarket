@@ -3,6 +3,12 @@ from .core.database import engine, Base
 from .auth.route import router as auth_router
 from starlette.middleware.sessions import SessionMiddleware
 from app.core.config import Settings
+from app.store.store_route import router as store_router
+from app.store.route import router as product_management_router
+from .cart.route import router as cart_router
+from app.orders.checkout_route import router as checkout_router
+from app.orders.order_route import router as order_router
+from app.products.route import router as product_router
 
 Base.metadata.create_all(bind=engine)
 
@@ -17,4 +23,9 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
-
+app.include_router(store_router)
+app.include_router(product_management_router)
+app.include_router(cart_router)
+app.include_router(checkout_router)
+app.include_router(order_router)
+app.include_router(product_router)

@@ -140,3 +140,19 @@ def send_reset_email(email: str, token: str, background_tasks: BackgroundTasks):
     
     # We pass our synchronous helper to background_tasks
     background_tasks.add_task(_execute_smtp_send, email, html_content)
+
+def require_vendor(current_user: User = Depends(get_current_user)):
+    if current_user.role != "vendor":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Vendor access required"
+        )
+    return current_user
+
+def require_customer(current_user: User = Depends(get_current_user)):
+    if current_user.role != "customer":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Customer access required"
+        )
+    return current_user

@@ -1,4 +1,5 @@
-from sqlalchemy import Integer, String, Enum, Column, Boolean
+from sqlalchemy import Integer, String, Enum, Column, Boolean, ForeignKey
+from sqlalchemy.orm import relationship
 import enum
 from app.core.database import Base
 
@@ -15,3 +16,4 @@ class User(Base):
     password = Column(String)
     role = Column(Enum(RoleEnum), default="customer")
     is_verified = Column(Boolean, default=False)
+    stores = relationship("Store", back_populates='user')

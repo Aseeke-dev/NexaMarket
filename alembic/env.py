@@ -4,8 +4,11 @@ from sqlalchemy import engine_from_config
 from sqlalchemy import pool
 
 from alembic import context
-from app.auth.model import Base
+from app.store.model import Base
 from app.core.config import Settings
+from app.auth.model import User
+from app.cart.model import CartItem
+from app.orders.model import Order, OrderItem
 
 setting = Settings()
 
