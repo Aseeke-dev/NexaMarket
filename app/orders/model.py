@@ -9,6 +9,9 @@ class OrderStatus(str, enum.Enum):
     pending = "pending"
     paid = "paid"
     cancelled = "cancelled"
+    processing = "processing"
+    shipped = "shipped" 
+    delivered = "delivered"
 
 class Order(Base):
     __tablename__ = "orders"
@@ -16,7 +19,7 @@ class Order(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"))
     total_amount = Column(Float)
-    status = Column(Enum(OrderStatus), default="paid")
+    status = Column(Enum(OrderStatus), default="pending")
     created_at = Column(DateTime, default=datetime.now(timezone.utc))
 
     items = relationship("OrderItem", back_populates="order", cascade="all, delete-orphan")

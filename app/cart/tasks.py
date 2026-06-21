@@ -154,3 +154,29 @@ def process_cancellation_notifications(order_id: int, customer_email: str, custo
                 
     except Exception as e:
         print(f"Cancellation alert pipeline failed for order {order_id}: {str(e)}")
+
+@celery_app.task(name="tasks.send_status_update_email")
+def send_status_update_email(customer_email: str, order_id: int, new_status: str):
+    try:
+        with smtplib.SMTP("smtp.gmail.com", 587) as server:
+            server.starttls()
+            server.login(setting.MAIL_USERNAME, setting.MAIL_PASSWORD)
+            
+            msg = MIMEMultipart()
+            msg['From'] = setting.MAIL_USERNAME
+            msg['To'] = customer_email
+            msg['Subject'] = f"Order #{order_id} Update: {new_status.upper()} - NexaMarket"
+            
+            html = f"""
+            <html>
+                <body>
+                    <h3>Good news!</h3>
+                    <p>Your NexaMarket order <strong>#{order_id}</strong> has been updated to: <strong>{new_status}</strong></p>
+                    <p>Log in to your account dashboard to track your package delivery progress live.</p>
+                </body>
+            </html>
+            """
+            msg.attach(MIMEText(html, 'html'))
+            server.send_message(msg)
+    except Exception as e:
+        print(f"Status update email failed for order {order_id}: {e}")

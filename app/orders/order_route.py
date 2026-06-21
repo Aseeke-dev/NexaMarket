@@ -7,7 +7,9 @@ from typing import List
 from app.auth.utils import require_customer, require_vendor
 from app.core.logger import logger
 from app.store.model import Product, Store
-from app.cart.tasks import process_cancellation_notifications
+from app.cart.tasks import process_cancellation_notifications, send_status_update_email
+from .utils import manager
+from app.auth.model import User
 
 router = APIRouter(prefix='/order', tags=["Order"])
 
@@ -50,7 +52,7 @@ def cancel_order(
     db: Session = Depends(get_db), 
     current_user = Depends(require_customer)
 ):
-    # 1. Fetch the order ensuring it belongs to the user and is still pending/paid (cannot cancel already cancelled orders)
+    
     order = db.query(Order)\
         .filter(Order.id == order_id, Order.user_id == current_user.id)\
         .options(joinedload(Order.items).joinedload(OrderItem.product).joinedload(Product.stores))\
@@ -67,13 +69,13 @@ def cancel_order(
     vendor_emails_set = set()
 
     try:
-        # 2. Iterate through items to restock inventory units
+        
         for item in order.items:
-            # Safely query and lock the product row to re-add stock units
+        
             product = db.query(Product).filter(Product.id == item.product_id).with_for_update().first()
             
             if product:
-                product.quantity += item.quantity  # 💡 Restock the items back to the vendor
+                product.quantity += item.quantity
                 
                 task_items_payload.append({
                     "name": product.name,
@@ -83,7 +85,6 @@ def cancel_order(
                 if product.stores and product.stores.user:
                     vendor_emails_set.add(product.stores.user.email)
 
-        # 3. Update the global order status flag
         order.status = OrderStatus.cancelled
         db.commit()
 
@@ -91,7 +92,6 @@ def cancel_order(
         db.rollback()
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Cancellation transaction aborted: {str(e)}")
 
-    # 4. 💡 ASYNC TRIGGER: Hand over email loops entirely to Celery/Redis
     process_cancellation_notifications.delay(
         order_id=order.id,
         customer_email=current_user.email,
@@ -107,7 +107,6 @@ def get_vendor_order_history(
     db: Session = Depends(get_db),
     current_vendor = Depends(require_vendor)
 ):
-    # Query orders, but join down to the Store table to filter by the vendor_id
     orders = db.query(Order)\
         .join(OrderItem, Order.id == OrderItem.order_id)\
         .join(Product, OrderItem.product_id == Product.id)\
@@ -126,7 +125,6 @@ def get_vendor_order_details(
     db: Session = Depends(get_db),
     current_vendor = Depends(require_vendor)
 ):
-    # 1. Fetch the order wrapper and load items along with their nested product and stores relationships
     order = db.query(Order)\
         .join(OrderItem, Order.id == OrderItem.order_id)\
         .join(Product, OrderItem.product_id == Product.id)\
@@ -141,7 +139,6 @@ def get_vendor_order_details(
         logger.info(f"Vendor Order {order_id} not found for vendor: {current_vendor.email}")
         raise HTTPException(status_code=404, detail="Order not found")
 
-    # 2. Filter out items belonging to other vendors
     order.items = [
         item for item in order.items 
         if item.product and item.product.stores and item.product.stores.vendor_id == current_vendor.id
@@ -149,3 +146,39 @@ def get_vendor_order_details(
 
     logger.info(f"Vendor Order {order_id} details viewed by vendor: {current_vendor.email}")
     return order
+
+@router.patch("/{order_id}/status", status_code=status.HTTP_200_OK)
+async def vendor_update_order_status(
+    order_id: int,
+    new_status: OrderStatus,
+    db: Session = Depends(get_db),
+    current_vendor = Depends(require_vendor)
+):
+    order = db.query(Order)\
+        .join(OrderItem, Order.id == OrderItem.order_id)\
+        .join(Product, OrderItem.product_id == Product.id)\
+        .join(Store, Product.store_id == Store.id)\
+        .filter(Order.id == order_id, Store.vendor_id == current_vendor.id)\
+        .first()
+
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found or unauthorized")
+
+    order.status = new_status
+    db.commit()
+
+    await manager.send_status_update(
+        user_id=order.user_id,
+        message={"order_id": order_id, "status": new_status, "message": f"Your order is now {new_status}!"}
+    )
+
+    customer = db.query(User).filter(User.id == order.user_id).first()
+    
+    if customer:
+        send_status_update_email.delay(
+        customer_email=customer.email,
+        order_id=order.id,
+        new_status=new_status.value
+    )
+
+    return {"status": "success", "message": f"Order status updated to {new_status}."}

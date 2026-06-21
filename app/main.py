@@ -9,6 +9,8 @@ from .cart.route import router as cart_router
 from app.orders.checkout_route import router as checkout_router
 from app.orders.order_route import router as order_router
 from app.products.route import router as product_router
+from app.orders.track_order_route import router as track_order_route
+from app.payment.route import router as payment_router
 
 Base.metadata.create_all(bind=engine)
 
@@ -29,3 +31,5 @@ app.include_router(cart_router)
 app.include_router(checkout_router)
 app.include_router(order_router)
 app.include_router(product_router)
+app.include_router(track_order_route)
+app.include_router(payment_router)

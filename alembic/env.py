@@ -9,6 +9,7 @@ from app.core.config import Settings
 from app.auth.model import User
 from app.cart.model import CartItem
 from app.orders.model import Order, OrderItem
+from app.payment.model import Transaction
 
 setting = Settings()
 

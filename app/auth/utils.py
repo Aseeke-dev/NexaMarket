@@ -12,6 +12,7 @@ import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 import secrets
+from jose import JWTError
 
 password_hash = PasswordHash.recommended()
 setting = Settings()
@@ -66,6 +67,34 @@ def create_access_token(data: dict, expires_delta: timedelta | None = None) -> s
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, setting.SECRET_KEY, algorithm=setting.ALGORITHM)
     return encoded_jwt
+
+def verify_access_token(token: str):
+    """
+    Decodes and verifies a JWT token.
+    Returns the decoded payload if valid, otherwise raises an HTTPException.
+    """
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    
+    try:
+        # 1. Decode the token using your configured Secret Key and Algorithm
+        payload = jwt.decode(token, setting.SECRET_KEY, algorithms=[setting.ALGORITHM])
+        
+        # 2. Extract identifying data (usually 'sub', 'user_id', or 'email')
+        # Check what key you are passing into your 'data' dict when creating tokens!
+        user_id: str = payload.get("sub") 
+        
+        if user_id is None:
+            raise credentials_exception
+            
+        return payload # Returns the whole dict so you can access user_id, roles, etc.
+        
+    except JWTError:
+        # Catches expired tokens (ExpiredSignatureError) and tampered tokens (JWTError)
+        raise credentials_exception
 
 def get_db():
     db = SessionLocal()
