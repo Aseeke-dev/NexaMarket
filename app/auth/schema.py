@@ -4,18 +4,18 @@ from enum import Enum
 class RoleEnum(str, Enum):
     vendor = "vendor"
     customer = "customer"
+    admin = "admin"
 
 class UserSignUp(BaseModel):
     name: str
     email: EmailStr
     password: str
     role: RoleEnum = RoleEnum.customer
-
-    @field_validator("email")
-    def validate_gmail(cls, v):
-        if not v.endswith("@gmail.com"):
-            raise ValueError("Only @gmail.com emails are allowed")
-        return v
+    bank_name: str | None = None
+    bank_account_number: str | None = None
+    bank_code: str | None = None
+    recipient_code: str | None = None
+    
     
 class UserOut(BaseModel):
     id: int
@@ -33,12 +33,7 @@ class TokenOut(BaseModel):
 
 class ForgetPassword(BaseModel):
     email: EmailStr
-
-    @field_validator("email")
-    def validate_gmail(cls, v):
-        if not v.endswith("@gmail.com"):
-            raise ValueError("Only @gmail.com emails are allowed")
-        return v
+    
 
 
 class ResetPasswordSubmit(BaseModel):

@@ -23,6 +23,7 @@ class Order(Base):
     created_at = Column(DateTime, default=datetime.now(timezone.utc))
 
     items = relationship("OrderItem", back_populates="order", cascade="all, delete-orphan")
+    user = relationship("User", back_populates="orders")
 
 class OrderItem(Base):
     __tablename__ = 'order_items'

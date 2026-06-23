@@ -68,7 +68,8 @@ async def checkout_cart(db: Session = Depends(get_db), current_user = Depends(re
                 vendor_emails_set.add(product.stores.user.email)
                 
         new_order.total_amount = float(total_amount)
-        new_order.status = OrderStatus.paid
+        # Keep order as pending until payment verification is completed
+        new_order.status = OrderStatus.pending
         db.query(CartItem).filter(CartItem.user_id == current_user.id).delete()
         db.commit()
         

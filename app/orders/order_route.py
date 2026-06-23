@@ -4,7 +4,7 @@ from app.core.database import SessionLocal
 from .model import OrderItem, Order, OrderStatus
 from .schema import OrderOut, OrderItemOut
 from typing import List
-from app.auth.utils import require_customer, require_vendor
+from app.auth.utils import require_customer, require_vendor, require_admin
 from app.core.logger import logger
 from app.store.model import Product, Store
 from app.cart.tasks import process_cancellation_notifications, send_status_update_email
@@ -146,39 +146,3 @@ def get_vendor_order_details(
 
     logger.info(f"Vendor Order {order_id} details viewed by vendor: {current_vendor.email}")
     return order
-
-@router.patch("/{order_id}/status", status_code=status.HTTP_200_OK)
-async def vendor_update_order_status(
-    order_id: int,
-    new_status: OrderStatus,
-    db: Session = Depends(get_db),
-    current_vendor = Depends(require_vendor)
-):
-    order = db.query(Order)\
-        .join(OrderItem, Order.id == OrderItem.order_id)\
-        .join(Product, OrderItem.product_id == Product.id)\
-        .join(Store, Product.store_id == Store.id)\
-        .filter(Order.id == order_id, Store.vendor_id == current_vendor.id)\
-        .first()
-
-    if not order:
-        raise HTTPException(status_code=404, detail="Order not found or unauthorized")
-
-    order.status = new_status
-    db.commit()
-
-    await manager.send_status_update(
-        user_id=order.user_id,
-        message={"order_id": order_id, "status": new_status, "message": f"Your order is now {new_status}!"}
-    )
-
-    customer = db.query(User).filter(User.id == order.user_id).first()
-    
-    if customer:
-        send_status_update_email.delay(
-        customer_email=customer.email,
-        order_id=order.id,
-        new_status=new_status.value
-    )
-
-    return {"status": "success", "message": f"Order status updated to {new_status}."}

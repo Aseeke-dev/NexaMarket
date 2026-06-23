@@ -1,10 +1,22 @@
-from fastapi import APIRouter, Depends, status, HTTPException, Request, BackgroundTasks, Query
+from fastapi import APIRouter, Depends, status, HTTPException, Request, BackgroundTasks, Query, Response
 from sqlalchemy.orm import Session
 from app.core.database import SessionLocal, Base
 from .model import User
+from .model import RefreshToken
 from .schema import UserSignUp, UserOut, TokenOut, ForgetPassword, ResetPasswordSubmit, VerifyAccountSubmit
 from app.core.logger import logger
-from .utils import hash_password, verify_password, create_access_token, get_current_user, create_reset_token, send_reset_email, generate_4_digit_code, send_otp_email
+from .utils import (
+    hash_password,
+    authenticate_user,
+    create_access_token,
+    create_refresh_token,
+    get_current_user,
+    create_reset_token,
+    send_reset_email,
+    generate_4_digit_code,
+    send_otp_email,
+    generate_csrf_token,
+)
 from fastapi.security import OAuth2PasswordRequestForm
 from typing import Annotated
 from app.core.config import Settings
@@ -17,15 +29,6 @@ import httpx
 
 router = APIRouter(prefix='/auth', tags=["auth"])
 settings = Settings()
-
-# oauth = OAuth()
-# oauth.register(
-#     name="google",
-#     client_id=settings.GOOGLE_CLIENT_ID,
-#     client_secret=settings.GOOGLE_CLIENT_SECRET,
-#     server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
-#     client_kwargs={"scope": "openid email profile"},
-# )
 
 def get_db():
     db = SessionLocal()
@@ -86,21 +89,55 @@ async def verify_account(data: VerifyAccountSubmit, db: Session = Depends(get_db
     return {"Message": "Account verified successfully! you can now log in."}
 
 
-@router.post('/login', response_model=TokenOut, status_code=status.HTTP_200_OK)
+@router.post('/login', status_code=status.HTTP_200_OK)
 async def userSignIn(form_data: Annotated[OAuth2PasswordRequestForm, Depends()], db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == form_data.username).first()
+    from fastapi.responses import JSONResponse
+    
+    user = authenticate_user(db, form_data.username, form_data.password)
 
-    print(user)
-
-    if not user or not verify_password(form_data.password, user.password):
+    if not user:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid email or password"
         )
     
     access_token = create_access_token(data={"sub": user.email})
+    refresh_token = create_refresh_token(data={"sub": user.email})
 
-    return {"access_token": access_token, "token_type": "bearer"}
+    # Persist refresh token for revocation support
+    db_token = RefreshToken(user_id=user.id, token=refresh_token)
+    db.add(db_token)
+    db.commit()
+    
+    # Generate CSRF token for use by browsers (non-httponly)
+    csrf = generate_csrf_token()
+
+    # Create response and set all cookies
+    response = JSONResponse(content={"message": "Login successful"})
+    response.set_cookie(
+        key="access_token",
+        value=access_token,
+        httponly=True,
+        secure=settings.COOKIE_SECURE,
+        samesite="lax",
+        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+    )
+    response.set_cookie(
+        key="refresh_token",
+        value=refresh_token,
+        httponly=True,
+        secure=settings.COOKIE_SECURE,
+        samesite="lax",
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 3600,
+    )
+    response.set_cookie(
+        key="csrf_token",
+        value=csrf,
+        httponly=False,
+        secure=settings.COOKIE_SECURE,
+        samesite="lax"
+    )
+    return response
 
 
 @router.get('/profile', response_model=UserOut, status_code=status.HTTP_200_OK)
@@ -120,7 +157,7 @@ async def google_login():
     return RedirectResponse(google_auth_url)
 
 @router.get("/google/callback")
-async def google_callback(code: str, db: Session = Depends(get_db)):
+async def google_callback(response: Response, code: str, db: Session = Depends(get_db)):
     token_url = "https://oauth2.googleapis.com/token"
     token_data = {
         "code": code,
@@ -169,9 +206,56 @@ async def google_callback(code: str, db: Session = Depends(get_db)):
     
     # Create JWT token for the user
     jwt_token = create_access_token(data={"sub": email})
+    response.set_cookie(
+        key="access_token",
+        value=jwt_token,
+        httponly=True,
+        secure=False,
+        samesite="lax",
+        max_age=1800
+    )
     
-    return {"access_token": jwt_token, "token_type": "bearer"}
+    return {"message": "Login successful"}
 
+@router.post("/logout")
+async def logout(request: Request, response: Response, db: Session = Depends(get_db)):
+    refresh_token = request.cookies.get("refresh_token")
+    if refresh_token:
+        token_obj = db.query(RefreshToken).filter(RefreshToken.token == refresh_token).first()
+        if token_obj:
+            token_obj.revoked = True
+            db.commit()
+
+    response.delete_cookie(key="access_token")
+    response.delete_cookie(key="refresh_token")
+    response.delete_cookie(key="csrf_token")
+    return {"message": "Logged out successfully"}
+
+@router.post('/refresh', status_code=status.HTTP_200_OK)
+async def refresh_token(response: Response, request: Request, db: Session = Depends(get_db)):
+    refresh = request.cookies.get('refresh_token')
+    if not refresh:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing refresh token")
+
+    # verify token exists in DB and not revoked
+    db_token = db.query(RefreshToken).filter(RefreshToken.token == refresh, RefreshToken.revoked == False).first()
+    if not db_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+
+    payload = None
+    try:
+        payload = jwt.decode(refresh, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+
+    email = payload.get('sub')
+    if not email:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+
+    access_token = create_access_token(data={"sub": email})
+    # issue new access token cookie
+    response.set_cookie(key="access_token", value=access_token, httponly=True, secure=settings.COOKIE_SECURE, samesite="lax", max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60)
+    return {"message": "Access token refreshed"}
 
 @router.post('/forget_password', status_code=status.HTTP_200_OK)
 async def forget_password(email: ForgetPassword, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):

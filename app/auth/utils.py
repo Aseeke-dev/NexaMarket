@@ -1,6 +1,6 @@
-from fastapi import Depends, HTTPException, status, BackgroundTasks
+from fastapi import Depends, HTTPException, status, BackgroundTasks, Request, Header
 from sqlalchemy.orm import Session
-from typing import Annotated
+from typing import Annotated, Optional
 from pwdlib import PasswordHash
 import jwt
 from datetime import datetime, timedelta
@@ -13,6 +13,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 import secrets
 from jose import JWTError
+from app.core.database import redis_client
 
 password_hash = PasswordHash.recommended()
 setting = Settings()
@@ -26,6 +27,26 @@ def hash_password(password: str) -> str:
 
 def verify_password(password, hashed_password) -> bool:
     return password_hash.verify(password, hashed_password)
+
+def require_csrf_header(x_csrf_token: Optional[str] = Header(None, alias="x-csrf-token")):
+    if not x_csrf_token:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Missing CSRF token"
+        )
+    return x_csrf_token
+
+
+def authenticate_user(db: Session, email_or_username: str, password:str):
+    user = db.query(User).filter(User.email == email_or_username).first()
+
+    if not user:
+        return False
+    
+    if not verify_password(password, user.password):
+        return False
+    
+    return user
 
 def generate_4_digit_code() -> str:
     return f"{secrets.randbelow(10000):04d}"
@@ -68,6 +89,26 @@ def create_access_token(data: dict, expires_delta: timedelta | None = None) -> s
     encoded_jwt = jwt.encode(to_encode, setting.SECRET_KEY, algorithm=setting.ALGORITHM)
     return encoded_jwt
 
+
+def create_refresh_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
+    to_encode = data.copy()
+    if expires_delta:
+        expire = datetime.now() + expires_delta
+    else:
+        expire = datetime.now() + timedelta(days=7)
+
+    to_encode.update({"exp": expire})
+    encoded_jwt = jwt.encode(to_encode, setting.SECRET_KEY, algorithm=setting.ALGORITHM)
+    return encoded_jwt
+
+
+def verify_refresh_token(token: str):
+    try:
+        payload = jwt.decode(token, setting.SECRET_KEY, algorithms=[setting.ALGORITHM])
+        return payload
+    except JWTError:
+        return None
+
 def verify_access_token(token: str):
     """
     Decodes and verifies a JWT token.
@@ -103,12 +144,17 @@ def get_db():
     finally:
         db.close()
 
-async def get_current_user(token: Annotated[str, Depends(oauth2_scheme)], db: Session = Depends(get_db)):
+async def get_current_user(request: Request, db: Session = Depends(get_db)):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+    token = request.cookies.get("access_token")
+    if not token:
+        raise credentials_exception
+    
     try:
         # Decode the JWT token
         payload = jwt.decode(token, setting.SECRET_KEY, algorithms=[setting.ALGORITHM])
@@ -170,18 +216,32 @@ def send_reset_email(email: str, token: str, background_tasks: BackgroundTasks):
     # We pass our synchronous helper to background_tasks
     background_tasks.add_task(_execute_smtp_send, email, html_content)
 
+
+def generate_csrf_token() -> str:
+    return secrets.token_urlsafe(32)
+
 def require_vendor(current_user: User = Depends(get_current_user)):
-    if current_user.role != "vendor":
+    if current_user.role.value != "vendor":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Vendor access required"
         )
     return current_user
 
+
 def require_customer(current_user: User = Depends(get_current_user)):
-    if current_user.role != "customer":
+    if current_user.role.value != "customer":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Customer access required"
+        )
+    return current_user
+
+
+def require_admin(current_user: User = Depends(get_current_user)):
+    if current_user.role.value != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access required"
         )
     return current_user
